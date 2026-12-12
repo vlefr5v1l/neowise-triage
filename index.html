@@ -5,31 +5,143 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f5f8fc;
+      color: #172e4b;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    main { max-width: 43rem; margin: clamp(2rem, 9vh, 6rem) auto; padding: 0 1.25rem; }
+    h1 { display: flex; align-items: center; gap: .75rem; margin: 0 0 2rem;
+         font-size: clamp(1.5rem, 5vw, 2rem); letter-spacing: -.035em; }
+    svg { width: 1.3em; flex: none; color: #1654c4; }
+    label { font-weight: 600; }
+    textarea {
+      display: block;
+      width: 100%;
+      margin: .55rem 0 1rem;
+      padding: 1rem;
+      font: inherit;
+      color: inherit;
+      border: 1px solid #9cadc4;
+      border-radius: .6rem;
+      resize: vertical;
+      min-height: 7rem;
+    }
+    textarea::placeholder { color: #65768c; }
+    textarea[aria-invalid="true"] { border-color: #9c410e; }
+    button {
+      padding: .7rem 1.1rem;
+      font: inherit;
+      font-weight: 600;
+      color: white;
+      background: #1654c4;
+      border: none;
+      border-radius: .55rem;
+      cursor: pointer;
+    }
+    button:hover { background: #103f96; }
+    :focus-visible { outline: 3px solid #367af1; outline-offset: 3px; }
+    #result { margin-top: 1.75rem; overflow-wrap: anywhere; }
+    #notice { color: #455d78; }
+    #notice.warning { color: #843908; border-left: 3px solid #c76823; padding-left: 1rem; }
+    #suggestion { border-top: 1px solid #c7d4e5; padding-top: 1.35rem; }
+    h2 { font-size: 1.1rem; margin: 0; }
+    #topic { color: #1654c4; }
+    #draft { white-space: pre-wrap; margin: .7rem 0; }
+    small { color: #526882; }
+    @media (max-width: 30rem) { button { width: 100%; } }
   </style>
 </head>
 <body>
-  <h1>Входящие заявки</h1>
-  <form>
-    <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
-  </form>
-  <pre id="result" aria-live="polite"></pre>
+  <main>
+    <h1>
+      <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.5"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 22h9l2 4h8l2-4h9v10H5z" fill="#deebff"/>
+        <path d="M5 22l6-12h2m14 0h2l6 12M20 3v15m-5-5 5 5 5-5"/>
+      </svg>
+      Входящие заявки
+    </h1>
+    <form>
+      <label for="message">Текст заявки</label>
+      <textarea id="message" rows="5" aria-describedby="notice"
+                placeholder="Например, когда доставят заказ № 728?"></textarea>
+      <button type="submit">Разобрать заявку</button>
+    </form>
+    <div id="result" role="status" aria-live="polite" aria-atomic="true">
+      <div id="notice"></div>
+      <section id="suggestion" hidden>
+        <h2>Черновик ответа · <span id="topic"></span></h2>
+        <p id="draft"></p>
+        <small>Проверьте текст перед отправкой клиенту.</small>
+      </section>
+    </div>
+  </main>
   <script type="module">
     const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const message = document.querySelector("#message");
+    const notice = document.querySelector("#notice");
+    const suggestion = document.querySelector("#suggestion");
+    const topic = document.querySelector("#topic");
+    const draft = document.querySelector("#draft");
+    const topics = new Map([
+      ["delivery", "Доставка"], ["pricing", "Стоимость"], ["other", "Другое"],
+    ]);
+    let current;
+
+    function reset() {
+      current?.abort();
+      suggestion.hidden = true;
+      topic.textContent = "";
+      draft.textContent = "";
+      notice.textContent = "";
+      notice.className = "";
+      message.removeAttribute("aria-invalid");
+    }
+
+    function warn(text) {
+      notice.className = "warning";
+      notice.textContent = text;
+    }
+
+    message.addEventListener("input", reset);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      reset();
+      const text = message.value.trim();
+      if (!text) {
+        warn("Введите текст заявки.");
+        message.setAttribute("aria-invalid", "true");
+        message.focus();
+        return;
+      }
+
+      const request = new AbortController();
+      current = request;
+      notice.textContent = "Определяем тему и готовим черновик…";
+      try {
+        const response = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: request.signal,
+        });
+        const data = await response.json();
+        if (request.signal.aborted) return;
+        if (response.ok && data?.status === "ready" && topics.has(data.topic)
+            && typeof data.draft === "string" && data.draft.trim()) {
+          topic.textContent = topics.get(data.topic);
+          draft.textContent = data.draft;
+          suggestion.hidden = false;
+          notice.textContent = "";
+          return;
+        }
+      } catch {
+        if (request.signal.aborted) return;
+      }
+      warn("Нужен ручной разбор. Определите тему и подготовьте ответ по исходной заявке.");
     });
   </script>
 </body>
